@@ -127,7 +127,7 @@ node native/install.cjs --browser helium --extension-id YOUR_EXTENSION_ID --unin
 2. Choose a target. Entries show the machine, space, tab, agent program, working directory, status, and terminal address where available. The agent currently displayed in Herdr is selected by default when available. The last successfully used target is remembered as a fallback; refreshing preserves a target you already selected in the popup.
 3. The **Send to Herdr** checkbox sits at the right of the **Herdr Agents** header. While **Send to Herdr** is checked, the two **Copy & Exit** buttons become **Send & Exit**: the camera version captures the current element if needed; the plain version does not take a new screenshot. Both send the batch and exit selection. Uncheck the checkbox to restore Copy. **Copy & Next** continues to copy. Screenshots already in the batch are included with either send button. Attachments upload first, then the batch is submitted once to the selected agent.
 
-The list includes live agents associated with the connected Herdr window, including remote agents. Plain shells and exited terminals are excluded. Blocked agents cannot be selected, and the bridge checks the target again before upload and submission. It does not force input into a blocked agent or interrupt a working one.
+The list includes live agents associated with the connected Herdr window, including remote agents. Plain shells and exited terminals are excluded. Blocked agents cannot be selected. Uploads and submission reuse one herdr-core connection and skip re-listing terminals; herdr-core itself rejects targets that are gone, finished, or blocked. It does not force input into a blocked agent or interrupt a working one.
 
 For remote agents, screenshots are uploaded through herdr-core and the Markdown references paths on the target machine. Each image is limited to 8 MiB of decoded data. Uploaded files have the target terminal's lifetime; they are not permanent screenshot storage.
 
@@ -139,7 +139,7 @@ A successful response means the content was submitted to the terminal, not that 
 - **Missing dependency:** make Node, hc, and herdr-app available on `PATH` when running the installer; it does not install them for you.
 - **Empty agent list:** open an agent in Herdr and refresh. The bridge uses its inherited/default Herdr window and core session context; there is no window or session picker.
 - **Target disappeared, blocked, or remote machine unavailable:** refresh the list or resolve the target's state, then retry.
-- **Screenshot upload or submission failed:** comments, annotations, and screenshots remain available for retry or Copy.
+- **Screenshot upload or submission failed:** the batch Markdown is copied to the clipboard automatically (screenshots that were not uploaded are saved as local files first), and the popup says so. Comments, annotations, and screenshots also remain available for retry or Copy.
 - **Send result unknown:** inspect the selected agent before manually sending again. The current popup disables another Herdr send, and no submission is automatically retried. Request deduplication is limited to the current bridge process and does not guarantee exactly-once delivery across restarts.
 
 ## Markdown output

@@ -1054,6 +1054,8 @@ va-marker.va-marker.has-screenshot { background: #22c55e !important; box-shadow:
         const controls = Array.from(popup.querySelectorAll("button, select, input, textarea"));
         const disabled = controls.map((control) => control.disabled);
         controls.forEach((control) => { control.disabled = true; });
+        const paths = new Map();
+        let batch = [];
         try {
           if (withScreenshot && !currentScreenshot) {
             q("#herdr-status").textContent = "Capturing screenshot…";
@@ -1069,8 +1071,7 @@ va-marker.va-marker.has-screenshot { background: #22c55e !important; box-shadow:
           if (!submitAnnotation(currentEl, activeExisting || findExisting(currentEl), rect)) {
             throw new Error("The selected element is no longer available.");
           }
-          const batch = annotations.map((annotation) => ({ ...annotation }));
-          const paths = new Map();
+          batch = annotations.map((annotation) => ({ ...annotation }));
           for (const annotation of batch) {
             if (!annotation.screenshot) continue;
             if ((annotation.screenshot.length - "data:image/png;base64,".length) * 3 / 4 > 8 * 1024 * 1024 + 2) {
@@ -1101,7 +1102,21 @@ va-marker.va-marker.has-screenshot { background: #22c55e !important; box-shadow:
             sendUnknown = true;
             q("#herdr-status").textContent = "Send result unknown. Check the selected agent before sending again. Annotations have been kept.";
           } else {
-            q("#herdr-status").textContent = `${error.message}\nAnnotations have been kept. You can retry or use Copy.`;
+            let copied = false;
+            if (batch.length) {
+              try {
+                for (const annotation of batch) {
+                  if (annotation.screenshot && !paths.has(annotation.id)) {
+                    const localPath = await saveScreenshotFile(annotation.screenshot);
+                    if (localPath) paths.set(annotation.id, localPath);
+                  }
+                }
+                copied = await copyMarkdown(exportMarkdown(batch, paths));
+              } catch { copied = false; }
+            }
+            q("#herdr-status").textContent = copied
+              ? `Cannot send to Herdr: ${error.message}\nThe annotations were copied to your clipboard.`
+              : `${error.message}\nAnnotations have been kept. You can retry or use Copy.`;
           }
         } finally {
           submitting = false;
@@ -1615,8 +1630,7 @@ va-marker.va-marker.has-screenshot { background: #22c55e !important; box-shadow:
     return md;
   }
 
-  async function copyMarkdown() {
-    const md = exportMarkdown();
+  async function copyMarkdown(md = exportMarkdown()) {
     try {
       await navigator.clipboard.writeText(md);
     } catch {

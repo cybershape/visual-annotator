@@ -38,53 +38,81 @@ function command(executable, args, timeout = TIMEOUT) {
   });
 }
 
-function rpc(executable, method, params, timeout = TIMEOUT) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['connect'], { stdio: ['pipe', 'pipe', 'pipe'] });
-    let buffer = Buffer.alloc(0), submitted = false, settled = false, ready = false;
-    const uncertain = message => fail(submitted && method === 'terminal.send' ? 'SEND_UNKNOWN' : 'RPC_FAILED', message);
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true; clearTimeout(timer); child.stdin.destroy(); child.kill();
-      if (error) reject(error); else resolve(value);
-    };
-    const timer = setTimeout(() => finish(uncertain('Core response timed out')), timeout);
-    child.on('error', () => finish(uncertain('Cannot start hc connect')));
-    child.on('close', () => finish(uncertain('hc connect closed before a response')));
-    child.stdin.on('error', () => finish(uncertain('hc connect input closed')));
-    child.stderr.resume();
-    const write = (id, name, values) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: name, params: values }) + '\n');
-    child.stdout.on('data', chunk => {
-      if (settled) return;
-      if (buffer.length + chunk.length > MAX_RPC) return finish(uncertain('Core response exceeds limit'));
-      buffer = Buffer.concat([buffer, chunk]);
-      let end;
-      while (!settled && (end = buffer.indexOf(10)) !== -1) {
-        const line = buffer.subarray(0, end); buffer = buffer.subarray(end + 1);
-        let message;
-        try { message = JSON.parse(line.toString('utf8')); } catch { return finish(uncertain('Invalid core response')); }
-        if (message.jsonrpc !== '2.0') return finish(uncertain('Invalid JSON-RPC envelope'));
-        if (message.id !== (ready ? 2 : 1)) continue;
-        if (message.error) {
-          const kind = message.error.data?.kind;
-          const knownRejection = ['not_found', 'machine_unknown', 'finished', 'unavailable', 'blocked', 'status_mismatch', 'invalid_params', 'config'].includes(kind);
-          return finish(fail(submitted && method === 'terminal.send' && !knownRejection ? 'SEND_UNKNOWN' : `CORE_${String(kind || 'ERROR').toUpperCase()}`, String(message.error.message || 'Core rejected request')));
-        }
-        if (!Object.hasOwn(message, 'result')) return finish(uncertain('Missing core result'));
-        if (!ready) {
-          const hello = message.result;
-          if (hello?.generation !== 1 || hello.framed !== false || !hello.methods?.includes(method)) return finish(fail('PROTOCOL_UNSUPPORTED', 'Core protocol or method is unsupported'));
-          ready = true;
-          submitted = true;
-          write(2, method, params);
-        } else {
-          if (method === 'terminal.send' && (!message.result || !Number.isSafeInteger(message.result.turn))) return finish(uncertain('Invalid send result'));
-          finish(null, message.result);
-        }
+function connect(executable) {
+  const child = spawn(executable, ['connect'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let buffer = Buffer.alloc(0), ready = false, methods = [], current = null, nextId = 2, closed = false;
+  const write = (id, name, values) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: name, params: values }) + '\n');
+  const settle = (error, value) => {
+    if (!current) return;
+    const entry = current; current = null; clearTimeout(entry.timer);
+    if (error) entry.reject(error); else entry.resolve(value);
+  };
+  const uncertain = (entry, message) => fail(entry.submitted && entry.method === 'terminal.send' ? 'SEND_UNKNOWN' : 'RPC_FAILED', message);
+  const shutdown = message => {
+    if (closed) return;
+    closed = true; child.stdin.destroy(); child.kill();
+    if (current) settle(uncertain(current, message));
+  };
+  child.on('error', () => shutdown('Cannot start hc connect'));
+  child.on('close', () => shutdown('hc connect closed before a response'));
+  child.stdin.on('error', () => shutdown('hc connect input closed'));
+  child.stderr.resume();
+  const submit = entry => {
+    if (!methods.includes(entry.method)) return settle(fail('PROTOCOL_UNSUPPORTED', 'Core protocol or method is unsupported'));
+    entry.submitted = true;
+    write(entry.id, entry.method, entry.params);
+  };
+  child.stdout.on('data', chunk => {
+    if (closed) return;
+    if (buffer.length + chunk.length > MAX_RPC) return shutdown('Core response exceeds limit');
+    buffer = Buffer.concat([buffer, chunk]);
+    let end;
+    while (!closed && (end = buffer.indexOf(10)) !== -1) {
+      const line = buffer.subarray(0, end); buffer = buffer.subarray(end + 1);
+      let message;
+      try { message = JSON.parse(line.toString('utf8')); } catch { return shutdown('Invalid core response'); }
+      if (message.jsonrpc !== '2.0') return shutdown('Invalid JSON-RPC envelope');
+      if (!ready) {
+        if (message.id !== 1) continue;
+        const hello = message.result;
+        if (message.error || hello?.generation !== 1 || hello.framed !== false || !Array.isArray(hello.methods)) return shutdown('Core protocol or method is unsupported');
+        methods = hello.methods; ready = true;
+        if (current) submit(current);
+        continue;
       }
-    });
-    write(1, 'hello', { generation: 1 });
+      if (!current || message.id !== current.id) continue;
+      if (message.error) {
+        const kind = message.error.data?.kind;
+        const knownRejection = ['not_found', 'machine_unknown', 'finished', 'unavailable', 'blocked', 'status_mismatch', 'invalid_params', 'config'].includes(kind);
+        const code = current.submitted && current.method === 'terminal.send' && !knownRejection ? 'SEND_UNKNOWN' : `CORE_${String(kind || 'ERROR').toUpperCase()}`;
+        settle(fail(code, String(message.error.message || 'Core rejected request')));
+        continue;
+      }
+      if (!Object.hasOwn(message, 'result')) return shutdown('Missing core result');
+      if (current.method === 'terminal.send' && (!message.result || !Number.isSafeInteger(message.result.turn))) return shutdown('Invalid send result');
+      settle(null, message.result);
+    }
   });
+  write(1, 'hello', { generation: 1 });
+  return {
+    get closed() { return closed; },
+    call(method, params, timeout = TIMEOUT) {
+      return new Promise((resolve, reject) => {
+        if (closed) return reject(fail('RPC_FAILED', 'hc connect is closed'));
+        if (current) return reject(fail('RPC_FAILED', 'hc connect is busy'));
+        const entry = { id: nextId++, method, params, resolve, reject, submitted: false, timer: null };
+        entry.timer = setTimeout(() => shutdown('Core response timed out'), timeout);
+        current = entry;
+        if (ready) submit(entry);
+      });
+    },
+    close() { shutdown('hc connect closed'); },
+  };
+}
+
+function rpc(executable, method, params, timeout = TIMEOUT) {
+  const session = connect(executable);
+  return session.call(method, params, timeout).finally(() => session.close());
 }
 
 class BoundedCache {
@@ -105,7 +133,11 @@ class BoundedCache {
 function createHost(config, dependencies = {}) {
   for (const key of ['node', 'hc', 'herdr']) if (!path.isAbsolute(config[key] || '')) throw fail('CONFIG_INVALID', `Absolute ${key} path required`);
   const run = dependencies.command || command;
-  const call = dependencies.rpc || rpc;
+  let session = null;
+  const call = dependencies.rpc || ((executable, method, params, timeout) => {
+    if (!session || session.closed) session = connect(executable);
+    return session.call(method, params, timeout);
+  });
   const requests = new BoundedCache(128, 4 * 1024 * 1024);
   const attachments = new BoundedCache(128, 256 * 1024);
   async function agents() {
@@ -121,12 +153,8 @@ function createHost(config, dependencies = {}) {
     }
     return { agents: [...found.values()] };
   }
-  async function target(terminal) {
+  function checkTerminal(terminal) {
     if (!text(terminal, 256)) throw fail('INVALID_REQUEST', 'terminal must be an explicit address');
-    const selected = (await agents()).agents.find(t => t.address === terminal);
-    if (!selected) throw fail('TARGET_UNAVAILABLE', 'Target is no longer a live agent in this Herdr context');
-    if (selected.status === 'blocked') throw fail('TARGET_BLOCKED', 'Target is blocked');
-    return selected;
   }
   async function execute(request) {
     switch (request.operation) {
@@ -149,7 +177,7 @@ function createHost(config, dependencies = {}) {
         const bytes = data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
         if (bytes > MAX_ATTACHMENT) throw fail('ATTACHMENT_TOO_LARGE', 'Attachment exceeds 8 MiB');
         if (Buffer.from(data, 'base64').toString('base64') !== data) throw fail('INVALID_ATTACHMENT', 'Noncanonical base64');
-        await target(request.terminal);
+        checkTerminal(request.terminal);
         const key = JSON.stringify([request.terminal, request.attachmentId]);
         const digest = hash(request.dataUrl);
         const cached = attachments.get(key);
@@ -165,12 +193,12 @@ function createHost(config, dependencies = {}) {
       }
       case 'sendAnnotation':
         if (!text(request.markdown, 1024 * 1024)) throw fail('INVALID_REQUEST', 'markdown must contain 1–1048576 characters');
-        await target(request.terminal);
+        checkTerminal(request.terminal);
         return call(config.hc, 'terminal.send', { terminal: request.terminal, text: request.markdown });
       default: throw fail('INVALID_OPERATION', 'Unsupported operation');
     }
   }
-  return async request => {
+  const handle = async request => {
     const requestId = text(request?.requestId, 128) ? request.requestId : null;
     const envelope = value => ({ version: 1, requestId, ...value });
     if (!request || Array.isArray(request) || request.version !== 1 || requestId === null || !text(request.operation, 64)) return envelope({ error: { code: 'INVALID_REQUEST', message: 'Expected version:1, requestId (1–128 characters), operation and top-level parameters' } });
@@ -184,6 +212,8 @@ function createHost(config, dependencies = {}) {
     requests.set(requestId, { digest, response });
     return response;
   };
+  handle.close = () => { if (session) session.close(); };
+  return handle;
 }
 
 async function serve(input, output, handle) {
@@ -218,7 +248,8 @@ async function serve(input, output, handle) {
 if (require.main === module) {
   (async () => {
     const config = JSON.parse(fs.readFileSync(process.argv[2] || path.join(__dirname, 'config.json'), 'utf8'));
-    await serve(process.stdin, process.stdout, createHost(config));
+    const host = createHost(config);
+    try { await serve(process.stdin, process.stdout, host); } finally { host.close(); }
   })().catch(error => { process.stderr.write(`visual-annotator: ${error.code || 'HOST_ERROR'}: ${error.message}\n`); process.exitCode = 1; process.stdin.destroy(); });
 }
-module.exports = { createHost, serve, rpc, command, BoundedCache, MAX_INPUT, MAX_OUTPUT, MAX_ATTACHMENT };
+module.exports = { createHost, serve, connect, rpc, command, BoundedCache, MAX_INPUT, MAX_OUTPUT, MAX_ATTACHMENT };

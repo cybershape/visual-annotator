@@ -33,26 +33,27 @@ test('live agents use exact remote addresses and core state, never cached app', 
   const { host } = setup();
   assert.deepEqual((await host(request('listAgents'))).result, { agents: [{ address: 'remote/t1', space: '项目', tab: 'one', app: 'maki', cwd: '/work', status: 'working', machine: 'remote' }], selected: 'remote/t1' });
 });
-test('version, IDs, operations and explicit target validation', async () => {
+test('version, IDs, operations and terminal address validation', async () => {
   const { host } = setup();
   assert.equal((await host({ version: 2 })).error.code, 'INVALID_REQUEST');
   assert.equal((await host(request('other'))).error.code, 'INVALID_OPERATION');
-  assert.equal((await host(request('sendAnnotation', { requestId: 'r2', terminal: 't2', markdown: 'hello' }))).error.code, 'TARGET_UNAVAILABLE');
+  assert.equal((await host(request('sendAnnotation', { requestId: 'r2', terminal: '', markdown: 'hello' }))).error.code, 'INVALID_REQUEST');
 });
-test('send revalidates, preserves core result, has no force and deduplicates', async () => {
+test('send skips revalidation, preserves core result, has no force and deduplicates', async () => {
   const { host, calls } = setup();
   const req = request('sendAnnotation', { terminal: 'remote/t1', markdown: '多行\n`hello` $(literal)' });
   const first = await host(req);
   assert.deepEqual(first.result, { turn: 9, status: 'working', started: false });
   assert.deepEqual(await host(req), first);
-  assert.deepEqual(calls.filter(c => c[0] === 'terminal.send'), [['terminal.send', { terminal: 'remote/t1', text: req.markdown }]]);
+  assert.deepEqual(calls, [['terminal.send', { terminal: 'remote/t1', text: req.markdown }]]);
   assert.equal((await host({ ...req, markdown: 'different' })).error.code, 'REQUEST_ID_CONFLICT');
   await host({ ...req, requestId: 'next' });
-  assert.equal(calls.filter(c => c[0] === config.hc).length, 2);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(c => c[0] === 'terminal.send'));
 });
-test('blocked targets and missing dependencies stop before send', async () => {
-  const blocked = setup({ command: async exe => exe === config.herdr ? layout : { terminals: [{ ...terminals[0], status: 'blocked' }] } });
-  assert.equal((await blocked.host(request('sendAnnotation', { terminal: 'remote/t1', markdown: 'x' }))).error.code, 'TARGET_BLOCKED');
+test('core rejections surface directly and missing dependencies stop listing', async () => {
+  const blocked = setup({ rpc: async () => { throw Object.assign(new Error('Target is blocked'), { code: 'CORE_BLOCKED' }); } });
+  assert.equal((await blocked.host(request('sendAnnotation', { terminal: 'remote/t1', markdown: 'x' }))).error.code, 'CORE_BLOCKED');
   const broken = setup({ command: async () => { throw Object.assign(new Error('offline'), { code: 'DEPENDENCY_FAILED' }); } });
   assert.equal((await broken.host(request('listAgents'))).error.code, 'DEPENDENCY_FAILED');
 });
@@ -100,6 +101,23 @@ test('actual mock subprocess JSON-RPC hello, multiline content, remote upload, d
   await assert.rejects(rpc(script, 'terminal.send', { text: 'blocked' }), { code: 'CORE_BLOCKED' });
   await assert.rejects(command('/nonexistent/va-missing', []), { code: 'DEPENDENCY_MISSING' });
   await assert.rejects(command(script, ['bad']), { code: 'DEPENDENCY_FAILED' });
+});
+test('one connect session serves the whole batch and respawns only after it dies', async t => {
+  const { dir, script } = fixture(t);
+  const log = path.join(dir, 'spawns.log');
+  const wrapper = path.join(dir, 'hc-wrap');
+  fs.writeFileSync(wrapper, `#!/bin/sh\nprintf 'spawn\\n' >> '${log}'\nexec '${script}' connect\n`, { mode: 0o700 });
+  const spawns = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').length : 0;
+  const host = createHost({ ...config, hc: wrapper }, { command: async () => { throw new Error('must not revalidate'); } });
+  t.after(() => host.close());
+  assert.deepEqual((await host(request('uploadAttachment', { terminal: 'remote/t1', attachmentId: 's1', dataUrl: 'data:image/png;base64,YQ==' }))).result, { attachmentId: 's1', path: '/remote/file.png' });
+  assert.deepEqual((await host(request('sendAnnotation', { requestId: 'r2', terminal: 'remote/t1', markdown: 'hello' }))).result, { turn: 4, status: 'working', started: false });
+  assert.equal((await host(request('sendAnnotation', { requestId: 'r3', terminal: 'remote/t1', markdown: 'blocked' }))).error.code, 'CORE_BLOCKED');
+  assert.deepEqual((await host(request('sendAnnotation', { requestId: 'r4', terminal: 'remote/t1', markdown: 'still alive' }))).result, { turn: 4, status: 'working', started: false });
+  assert.equal(spawns(), 1);
+  assert.equal((await host(request('sendAnnotation', { requestId: 'r5', terminal: 'remote/t1', markdown: 'disconnect' }))).error.code, 'SEND_UNKNOWN');
+  assert.deepEqual((await host(request('sendAnnotation', { requestId: 'r6', terminal: 'remote/t1', markdown: 'respawned' }))).result, { turn: 4, status: 'working', started: false });
+  assert.equal(spawns(), 2);
 });
 test('unknown sends are cached and never retried', async () => {
   let sends = 0;
