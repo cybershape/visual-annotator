@@ -22,7 +22,7 @@ function executable(name, envPath = process.env.PATH || '') {
   for (const directory of envPath.split(path.delimiter)) {
     if (!path.isAbsolute(directory)) continue;
     const candidate = path.join(directory, name);
-    try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate); } catch {}
+    try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return candidate; } catch {}
   }
   throw new Error(`Missing dependency: ${name}; install it separately and put it on PATH`);
 }
@@ -51,11 +51,14 @@ function install(settings, context = {}) {
     return { manifestPath, removed: true };
   }
   if (!previous && fs.existsSync(directory)) throw new Error('Unowned installation directory exists; refusing to overwrite it');
-  const config = { node: fs.realpathSync(process.execPath), hc: executable('hc', context.envPath), herdr: executable('herdr-app', context.envPath) };
-  if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('Node.js >=18 is required');
-  for (const key of ['hc', 'herdr']) {
+  const config = { node: executable('node', context.envPath), hc: executable('hc', context.envPath), herdr: executable('herdr-app', context.envPath) };
+  for (const key of ['node', 'hc', 'herdr']) {
     const check = spawnSync(config[key], ['--version'], { encoding: 'utf8', timeout: 5000, maxBuffer: 65536 });
     if (check.error || check.status !== 0) throw new Error(`Cannot execute ${key} --version`);
+    if (key === 'node') {
+      const major = Number(check.stdout.trim().replace(/^v/, '').split('.')[0]);
+      if (!(major >= 18)) throw new Error('Node.js >=18 is required');
+    }
   }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });

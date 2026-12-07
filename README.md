@@ -90,7 +90,7 @@ This optional integration submits the batch to an existing agent and presses Ent
 
 ### Set up the macOS bridge
 
-Requires Node.js 18 or newer, `herdr-app`, and `hc` on your shell's `PATH`. The integration was developed against herdr-app 0.1.13 and hc 0.1.18, with `terminal.put` and `terminal.send` support. There are no npm dependencies to install.
+Requires `node` (18 or newer), `herdr-app`, and `hc` on your shell's `PATH`. The integration was developed against herdr-app 0.1.13 and hc 0.1.18, with `terminal.put` and `terminal.send` support. There are no npm dependencies to install.
 
 1. Load the extension in your chosen browser and copy its actual **ID** from the extension management page.
 2. From this repository, register that browser's bridge. For Helium:
@@ -111,7 +111,7 @@ Choose the browser explicitly with `--browser`:
 | `edge` | `Microsoft Edge/NativeMessagingHosts/` |
 | `chromium` | `Chromium/NativeMessagingHosts/` |
 
-The installer registers `com.visual_annotator.herdr` for exactly the supplied extension ID and records absolute Node, hc, and herdr-app paths. Each browser has its own launcher and configuration under `~/Library/Application Support/com.visual_annotator.herdr/<browser>/`. Installing or uninstalling one browser leaves the others in place. No administrator privileges or background HTTP service are required.
+The installer registers `com.visual_annotator.herdr` for exactly the supplied extension ID and records the absolute `node`, `hc`, and `herdr-app` paths found on `PATH`, keeping symlinks as-is so upgrades that replace a link's target do not require reinstalling. Each browser has its own launcher and configuration under `~/Library/Application Support/com.visual_annotator.herdr/<browser>/`. Installing or uninstalling one browser leaves the others in place. No administrator privileges or background HTTP service are required.
 
 The browser launches the bridge on demand. The extension disconnects an idle connection after one minute. Keep the repository in place because the launcher references its `native/host.cjs`.
 

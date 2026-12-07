@@ -111,6 +111,7 @@ test('unknown sends are cached and never retried', async () => {
 test('installer exact origins, fixed executable paths and scoped uninstall for all browsers', t => {
   const { dir, script } = fixture(t);
   fs.copyFileSync(script, path.join(dir, 'herdr-app'));
+  fs.symlinkSync(process.execPath, path.join(dir, 'node'));
   const id = 'abcdefghijklmnopabcdefghijklmnop';
   assert.throws(() => options(['--extension-id', '*']));
   assert.throws(() => options(['--extension-id', id, '--browser', 'safari']));
@@ -122,7 +123,7 @@ test('installer exact origins, fixed executable paths and scoped uninstall for a
     const manifest = JSON.parse(fs.readFileSync(result.manifestPath));
     assert.equal(manifest.name, NAME); assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${id}/`]);
     const config = JSON.parse(fs.readFileSync(path.join(path.dirname(manifest.path), 'config.json')));
-    assert.equal(config.node, fs.realpathSync(process.execPath)); assert.equal(config.hc, fs.realpathSync(script));
+    assert.equal(config.node, path.join(dir, 'node')); assert.equal(config.hc, script);
     assert.match(fs.readFileSync(manifest.path, 'utf8'), /^#!\/bin\/sh\nexec '/);
     assert.throws(() => install({ ...settings, extensionId: 'a'.repeat(32), uninstall: true }, { platform: 'darwin', home: dir }));
     assert.equal(install({ ...settings, uninstall: true }, { platform: 'darwin', home: dir }).removed, true);
